@@ -1,6 +1,6 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { DXObject } from '../index.js';
+import { DXObject, isGhost } from '../index.js';
 import { observe, cleanPrototype } from './helpers.js';
 
 afterEach(cleanPrototype);
@@ -153,6 +153,37 @@ describe('frozen and sealed targets', () => {
         Object.freeze(d);
 
         assert.equal(d.a.b, 1);
+    });
+
+    it('a frozen object can have a property called isProxy', () => {
+        const d = DXObject({ cfg: Object.freeze({ isProxy: false, a: 1 }), open: { isProxy: 'mine' } });
+
+        assert.equal(d.cfg.isProxy, false);
+        assert.equal(JSON.stringify(d.cfg), '{"isProxy":false,"a":1}');
+        assert.deepEqual({ ...d.cfg }, { isProxy: false, a: 1 });
+        assert.deepEqual(Object.entries(d.cfg), [['isProxy', false], ['a', 1]]);
+        // Any other object answers for its proxy.
+        assert.equal(d.open.isProxy, true);
+        assert.equal(d.isProxy, true);
+
+        assert.equal(DXObject(Object.freeze({ isProxy: 'yes' })).isProxy, 'yes');
+        const fixed = Object.defineProperty({}, 'isProxy', { value: 0, enumerable: true });
+        assert.equal(DXObject({ fixed }).fixed.isProxy, 0);
+    });
+
+    it('a frozen object or array can hold a missing value', () => {
+        const { d, errors } = observe();
+        d.snapshot = Object.freeze({ user: d.user, n: 1 });
+        d.pair = Object.freeze([d.a, d.b]);
+
+        // It is handed out as it is: a proxy can't give anything else for a frozen property.
+        assert.equal(isGhost(d.snapshot.user), true);
+        assert.equal(d.snapshot.n, 1);
+        assert.equal(d.pair.length, 2);
+        assert.equal(isGhost(d.pair[0]), true);
+        assert.equal(JSON.stringify(d), '{"snapshot":{"user":{},"n":1},"pair":[{},{}]}');
+        assert.deepEqual({ ...d.snapshot }.n, 1);
+        assert.deepEqual(errors, []);
     });
 });
 

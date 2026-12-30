@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { DXObject } from '../index.js';
 import { observe, plain } from './helpers.js';
 
 const touchAll = (items) => { for (let i = 0; i < items.length; i++) void items[i].n; };
@@ -147,10 +148,52 @@ describe('shared references', () => {
         assert.equal(shared.v, 3);
     });
 
-    it('the same path always returns the same proxy', () => {
-        const { d } = observe({ a: { x: 1 } });
+    it('the same path returns the same proxy for as long as it holds the same object', () => {
+        const { d } = observe({ a: { x: 1 }, items: [{ id: 1 }, { id: 2 }, { id: 3 }] });
+        const { a } = d;
+        const [first, second] = d.items;
 
-        assert.equal(d.a, d.a);
+        d.a.x = 2;
+        d.a = a;
+        assert.equal(d.a, a);
+
+        d.items.push({ id: 4 });
+        d.items.pop();
+        d.items.pop();
+        d.items[0] = first;
+        assert.equal(d.items[0], first);
+        assert.equal(d.items[1], second);
+        assert.notEqual(first, second);
+    });
+
+    it('a path never returns a proxy that reports another path', () => {
+        const raw = { todo: [{ n: 1 }], done: [] };
+        const { d, events } = observe(raw);
+        const other = DXObject(raw); // changes made here are not seen by the first one
+        const card = d.todo[0];
+        other.done.push(other.todo[0]);
+        other.todo.shift();
+        card.n = 2; // it is found in the other list
+        other.todo.push(other.done[0]);
+
+        d.todo[0].n = 3;
+        d.done[0].n = 4;
+
+        assert.deepEqual(events.map((e) => e.path), ['done.0.n', 'todo.0.n', 'done.0.n']);
+    });
+
+    it('a path never returns a proxy that reports another index', () => {
+        const raw = { list: [{ n: 1 }, { n: 2 }] };
+        const { d, events } = observe(raw);
+        const [first] = d.list;
+        raw.list.reverse(); // changes made on the raw data are not seen
+        first.n = 5;        // found at the other index
+        raw.list[0] = raw.list[1];
+
+        d.list[0].n = 6;
+        d.list[1].n = 7;
+
+        assert.deepEqual(events.map((e) => e.path), ['list.1.n', 'list.0.n', 'list.1.n']);
     });
 
     it('a replaced object gets a new proxy', () => {

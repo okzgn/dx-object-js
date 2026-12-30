@@ -19,11 +19,6 @@ export interface MethodMutationPayload {
 }
 
 /**
- * Former name of {@link MethodMutationPayload}, kept as an alias.
- */
-export type ArrayMutationPayload = MethodMutationPayload;
-
-/**
  * Metadata object emitted by `onMutation` when a property was deleted.
  */
 export interface PropertyDeletionPayload {
@@ -58,12 +53,16 @@ export type OnMutationCallback<T> = (
 /**
  * Callback invoked when DXObject blocks an invalid or dangerous operation, or
  * when one of your callbacks throws. Defaults to `console.error`.
+ *
+ * Blocked operations are dropped without throwing, except the few that JavaScript
+ * forces to fail (`Object.freeze` and `Object.defineProperty` on a ghost, and
+ * defining a non-configurable `__proto__`, `constructor` or `prototype`).
  */
 export type OnErrorCallback = (message: string, context?: Record<string, any>) => void;
 
 /**
- * Callback invoked every time a property that doesn't exist is accessed.
- * Returns a value to override the default Ghost Proxy creation.
+ * Callback invoked every time a property that doesn't exist is accessed in an
+ * object of the tree. Returns a value to override the default Ghost Proxy creation.
  * If `undefined` is returned, the default Ghost Proxy is created.
  */
 export type OnUndefinedCallback<T> = (
@@ -86,7 +85,8 @@ export interface DXObjectOptions<T> {
     arrayMutators?: string[];
     /**
      * Maximum length of any path created through ghosts, counted from the root.
-     * Clamped to `[1, 100]`; defaults to `10`.
+     * `items.push(x)` counts like `items[0] = x`. Clamped to `[1, 100]`; defaults
+     * to `10`.
      */
     depth?: number;
     /**
@@ -107,13 +107,17 @@ type Leaf = Primitive | Function | Date | RegExp | Map<any, any> | Set<any>
  * Makes every nested property optional, so an initial value may be partial.
  */
 export type DeepPartial<T> =
-    T extends Leaf ? T
+    unknown extends T ? T
+    : T extends Leaf ? T
     : T extends readonly (infer U)[] ? DeepPartial<U>[]
     : { [K in keyof T]?: DeepPartial<T[K]> };
 
 /** Keys of `T` whose value is an object or array (anything DXObject vivifies). */
 type ContainerKeys<T> = {
-    [K in keyof T]-?: Exclude<T[K], undefined> extends Leaf ? never : K;
+    [K in keyof T]-?:
+        unknown extends T[K] ? never // `any` and `unknown` stay as they are
+        : Exclude<T[K], undefined> extends Leaf ? never
+        : K;
 }[keyof T];
 
 /**
@@ -124,13 +128,30 @@ type ContainerKeys<T> = {
  * `undefined` at runtime, so check it with `'key' in obj` or `isGhost`.
  *
  * A property declared `X | null` stays `X | null`: `null` is a real value and
- * is not vivified.
+ * is not vivified. A class with private members stays as it is too, because a
+ * mapped type would lose those members: the type checker does not know about
+ * the paths that are created inside its instances, as they are at runtime.
+ *
+ * This is how the proxy is read. To store a whole object that leaves out an
+ * optional object or array, or to delete one, use the proxy as a `T`:
+ *
+ * ```ts
+ * const data: Form = form; // the same proxy
+ * data.user = {};
+ * delete data.user;
+ * ```
  */
 export type Vivified<T> =
-    T extends Leaf ? T
-    : T extends readonly (infer U)[] ? Vivified<U>[]
-    : { [K in ContainerKeys<T>]-?: Vivified<Exclude<T[K], undefined>> }
-      & { [K in Exclude<keyof T, ContainerKeys<T>>]: T[K] };
+    unknown extends T ? T
+    : T extends Leaf ? T
+    : T extends readonly any[]
+        ? number extends T['length']
+            ? Vivified<T[number]>[] // not mapped: the type of a JSON value would never end
+            : { -readonly [K in keyof T]: Vivified<T[K]> }
+    : Pick<T, keyof T> extends T
+        ? { [K in ContainerKeys<T>]-?: Vivified<Exclude<T[K], undefined>> }
+          & Pick<T, Exclude<keyof T, ContainerKeys<T>>>
+        : T;
 
 /**
  * Wraps `target` in a recursive observable Proxy with auto-vivification.
@@ -148,7 +169,8 @@ export type Vivified<T> =
  * (`Record<string, any>`) proxy.
  *
  * @template T The shape of the target object.
- * @param target The plain object or array to observe. Defaults to `{}`.
+ * @param target The plain object or array to observe. Defaults to `{}`. It is not
+ *   copied: the changes are made in it.
  * @param options Configuration options.
  * @returns A fully transparent, deeply observable proxy over `target`.
  */
@@ -163,14 +185,19 @@ export function DXObject<T extends object = Record<string, any>>(
 
 /**
  * Returns the raw object behind a DXObject proxy, e.g. to hand it to
- * `structuredClone`. Ghosts become `undefined`; any other value is returned
- * untouched.
+ * `structuredClone`. Ghosts become `undefined` (or, once something was changed
+ * through them, the object that was changed); any other value is returned untouched.
+ *
+ * The result has the type of what is given: with a proxy, that is the type in which
+ * every nested object is there. In the raw object the optional ones may be missing,
+ * so give it the type of your data: `const data: Form = toRaw(form)`.
  */
 export function toRaw<T>(value: T): T;
 
 /**
  * Returns `true` when `value` is a ghost, i.e. a stand-in for a property that
  * does not exist. Ghosts are always truthy, so this is how to tell "missing"
- * from "present".
+ * from "present". A ghost kept in a variable stops being one at the first change
+ * made through it: from then on it is the object that was changed.
  */
 export function isGhost(value: unknown): boolean;

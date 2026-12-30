@@ -1,6 +1,42 @@
 # Changelog
 
-## 5.0.0
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [6.0.0] - 2026-12-30
+
+### Behavior changes
+These are the places where 6.0.0 behaves differently from 5.0.0 on purpose:
+- **A variable that holds a ghost becomes the object it creates.** After `const user = form.user; user.name = 'Ana'`, `user` is that object, like any other proxy of it. If `form.user` is replaced or removed later, the variable keeps the old object: writing through it is reported to `onError` and no longer creates the path again. Read `form.user` again to do that. Until the first change, a ghost still stands for `undefined`, so `form.user = before` stores `undefined`, as it did. A change further down only counts for the objects that it creates: a variable whose object was put there by other means still is a ghost.
+- **What you store ends up without proxies.** When you store an array or an object made of proxies, such as `form.items.filter(…)` or `{ ...form.user }`, they are replaced by their objects, in place. Read the value again from the tree to keep observing it.
+- **Setters of class instances run on the raw object**, like their getters and methods. What they change inside is not reported separately any more, and one that writes below a missing path throws, as it would without DXObject.
+- A `depth` that is not a number falls back to `10`. `''`, `false`, `true` and `[]` meant a depth of 1. An infinite one takes the nearest limit, like any other number out of range (`Infinity` is 100): it fell back to `10`.
+
+### Fixed
+- **A ghost kept in a variable lost what was written through it.** `JSON.stringify(user)`, `Object.keys`, spread, `in` and iteration saw an empty object, `delete user.name` did nothing and `form.copy = user` stored `undefined`.
+- A ghost read before its path existed only read what was put there later. It now lists, serialises and deletes it too, and the changes made through it go to that object like direct ones (they honour `skipUnchanged` and setters).
+- **Edits of an object moved to another part of the tree were not reported.** A proxy held while its object went from one list to another skipped `onMutation`. It now reports the new path, also for an object that was kept elsewhere when its parent was removed, and the `depth` limit counts from where the object is now.
+- **Proxies got into the stored data.** After `form.items = form.items.filter(…)`, `structuredClone(toRaw(form))` threw, the payload of `onMutation` had proxies inside, and every previous version of the list stayed in memory.
+- `has` and `get` of a `Map` or a `Set` did not find an object given as a proxy.
+- **Reading a frozen object threw a `TypeError`** when it had a property called `isProxy`, or held a missing value (`form.snapshot = Object.freeze({ user: form.user })`). `JSON.stringify(form)` and spreading it threw too. Both are read as they are now.
+- `Object.defineProperty(form, 'owner', { value: form.user, writable: true })` stored the proxy. It stores its object, as an assignment does.
+- Changes in what a getter of a class instance builds on every read (`get items() { return [...this.#items]; }`) were taken for changes in a removed object, so they were not reported.
+- Reading a function of a frozen class instance, and assigning to a setter that uses private fields, threw a `TypeError`.
+- `push`, `pop` and storing the same object again gave a new proxy to objects that had not moved.
+- Every missing key ever read was remembered for as long as its object lived. Each object now remembers its last 1,000 ghosts.
+- Looking for a renamed key ran the accessors of the object that contained it.
+- **A number too big to be an array index created an array.** `form.log[Date.now()].text = 'x'` was saved by `JSON.stringify` as `{"log":[]}`: the value was a property of an empty array. It now creates an object.
+- With `depth: 2`, `form.items.push(x)` was blocked although `form.items[0] = x` was not. Calls now count like writing the first element.
+- `Object.freeze` on a ghost, and `Object.defineProperty` at the depth limit, threw without telling `onError`. `Object.setPrototypeOf` did nothing on a ghost, and didn't tell it either.
+- The plain objects of another realm (an iframe, `vm`) were treated as class instances, so what their methods changed was not reported.
+- TypeScript: a property declared `unknown` did not accept `null` or `undefined`, tuples were typed as arrays, a class with private members lost them (`const data: Form = form` didn't compile) and recursive JSON types were "excessively deep".
+- README: it said that prototype keys are blocked everywhere. Strings, functions and what hangs from frozen data are handed out as they are, so check the keys that come from untrusted sources. It now also explains what is stored, how to undo a change, how to read an array that may be missing, how to replace whole objects in TypeScript, what is not reported and what happens with cyclic data.
+
+### Removed
+- TypeScript: the `ArrayMutationPayload` type, the former name of `MethodMutationPayload`. Import that one instead: they are the same.
+
+## [5.0.0] - 2026-10-31
 
 ### Security
 - **Prototype Pollution bypass fixed.** `d.a.__proto__.x = 1` and `d.a.constructor.prototype.x = 1` used to modify `Object.prototype`. Reading `__proto__`, `constructor` or `prototype` through a proxy now returns `undefined` (unless it is an own data property of your object).
@@ -32,7 +68,7 @@
 - `skipUnchanged` option.
 - `Map` (`set`, `delete`, `clear`), `Set` (`add`, `delete`, `clear`) and `Date` (`set*`) mutations are reported with a `{ method, args, result }` payload. `MethodMutationPayload` type (`ArrayMutationPayload` stays as an alias).
 - TypeScript: `DXObject<Form>({})` gives typed access through optional paths (`Vivified<T>`, `DeepPartial<T>`); `DXObject({})` is `Record<string, any>`.
-- Test suite (`npm test`), type tests (`npm run test:types`), an ES2015 syntax check (`npm run check:es6`) and CI.
+- Test suite (`npm test`), type tests (`npm run test:types`) and an ES2015 syntax check (`npm run check:es6`).
 
 ### Behavior changes
 These are the places where 5.0.0 behaves differently from 4.x on purpose:

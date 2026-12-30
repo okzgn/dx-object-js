@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DXObject } from '../index.js';
+import vm from 'node:vm';
+import { DXObject, isGhost } from '../index.js';
 import { observe, plain } from './helpers.js';
 
 describe('assignment', () => {
@@ -308,6 +309,58 @@ describe('native objects', () => {
         assert.equal(events.length, 0);
     });
 
+    it('a class that extends Map receives every argument of get and has', () => {
+        class DefaultMap extends Map {
+            get(key, fallback) { return this.has(key) ? super.get(key) : fallback; }
+        }
+        const { d } = observe({ m: new DefaultMap([['a', 1]]) });
+
+        assert.equal(d.m.get('a', 5), 1);
+        assert.equal(d.m.get('b', 5), 5);
+    });
+
+    it('a plain object of another realm is one more object of the tree', () => {
+        const { d, events } = observe({ cfg: vm.runInNewContext('({ user: {}, rename() { this.user.name = "Ana"; } })') });
+
+        d.cfg.rename();
+        d.cfg.theme.color = 'red';
+
+        assert.deepEqual(events.map((e) => e.path), ['cfg.user.name', 'cfg.theme.color']);
+    });
+
+    it('an object without a prototype is one more object of the tree', () => {
+        const bare = Object.create(null);
+        bare.user = Object.create(null);
+        bare.rename = function () { this.user.name = 'Ana'; };
+        const { d, events, errors } = observe({ bare });
+
+        d.bare.rename();
+        d.bare.theme.color = 'red';
+
+        assert.deepEqual(events.map((e) => e.path), ['bare.user.name', 'bare.theme.color']);
+        assert.deepEqual(errors, []);
+        assert.equal(Object.getPrototypeOf(bare.user), null);
+    });
+
+    it('an unusual prototype does not turn an instance into plain data', () => {
+        class Counter {
+            #count = 1;
+            hasOwnProperty() { return true; }
+            get count() { return this.#count; }
+            bump() { return ++this.#count; }
+        }
+        // Its prototype has no prototype, like the one of a class that extends null.
+        const secrets = new WeakMap();
+        const lonely = Object.create(Object.create(null, { secret: { get() { return secrets.get(this); } } }));
+        secrets.set(lonely, 42);
+        const { d, errors } = observe({ counter: new Counter(), lonely });
+
+        assert.equal(d.counter.count, 1);
+        assert.equal(d.counter.bump(), 2);
+        assert.equal(d.lonely.secret, 42);
+        assert.deepEqual(errors, []);
+    });
+
     it('custom extra mutators apply to any object type', () => {
         const { d, events } = observe({ counter: { n: 0, inc() { this.n++; return this.n; } } }, { arrayMutators: ['inc'] });
 
@@ -374,6 +427,46 @@ describe('transparency', () => {
 
         assert.equal(d.s.reveal(), 7);
         assert.equal(d.s.v, 7);
+    });
+
+    it('class instances: what a getter builds reports the path of the getter, which is not run again', () => {
+        let runs = 0;
+        class Store {
+            #items = [{ n: 1 }];
+            get items() { runs++; return [...this.#items]; }
+        }
+        const { d, events, errors } = observe({ store: new Store() });
+        const { items } = d.store;
+        items[0].n = 2;
+        items[0].tags.push('x');
+
+        assert.deepEqual(events.map((e) => e.path), ['store.items.0.n', 'store.items.0.tags']);
+        assert.deepEqual(errors, []);
+        assert.equal(runs, 1);
+        assert.deepEqual(plain(d.store.items), [{ n: 2, tags: ['x'] }]);
+    });
+
+    it('onUndefined is not asked about objects that were removed', () => {
+        const asked = [];
+        const { d, errors } = observe({ user: {} }, { onUndefined: (path) => { asked.push(path.join('.')); return null; } });
+        const { user } = d;
+        assert.equal(user.name, null);
+        delete d.user;
+
+        assert.equal(isGhost(user.name), true);
+        assert.deepEqual(asked, ['user.name']);
+        assert.deepEqual(errors, []);
+    });
+
+    it('class instances: functions of a frozen one can be read', () => {
+        const key = Symbol('key');
+        class Button { constructor() { this.onClick = () => 5; this[key] = () => 6; } }
+        const button = Object.freeze(new Button());
+        const { d } = observe({ button });
+
+        assert.equal(d.button.onClick, button.onClick);
+        assert.equal(d.button.onClick(), 5);
+        assert.equal(d.button[key](), 6);
     });
 
     it('survives cyclic structures', () => {
