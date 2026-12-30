@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.1.0] - 2026-12-30
+
+### Fixed
+- **Vue threw `RangeError: Maximum call stack size exceeded`** when an existing key of `DXObject(reactive({ … }))` was assigned, and when a `DXObject` was given to `ref` or to Vue's `toRaw`. Libraries find out what a value is by reading a property that only their own objects have (`__v_raw`, `$$typeof`, `@@__IMMUTABLE_ITERABLE__@@`), and they got a ghost, which is truthy. Only six of those names were known. They are now recognised by their shape, so it also works with libraries that DXObject knows nothing about.
+- `reactive(form)` returned `form` itself, which is not reactive, and `readonly(form)` let the changes through.
+- A change made through a proxy that wraps a `DXObject`, such as `reactive(form)`, was not reported to `onMutation`.
+- When the wrapped object is a proxy that answers for a name it doesn't list, that answer is given instead of a ghost.
+
+### Behavior changes
+- A *missing* key whose name starts with `__`, `$$` or `@@` reads as `undefined` instead of a ghost, so it cannot be auto-vivified: assign the object first (`form.__meta = {}`). Existing keys with those names behave normally.
+
 ## [6.0.0] - 2026-12-30
 
 ### Behavior changes

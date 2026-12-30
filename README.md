@@ -242,6 +242,15 @@ Moved objects are looked for among the plain objects and arrays of the tree, and
 
 You can observe a part of the tree on its own with another `DXObject(form.items, { … })`. Both work on the same objects, but each one only reports the changes made through its own proxies.
 
+### With Vue and other reactive systems
+
+A `DXObject` can wrap an object that is already reactive, and the other way round. Each change is reported once to `onMutation`, and the reactive system sees it too.
+
+-   **`DXObject(reactive({}))`** is the one to prefer: write through the `DXObject`, and read from the reactive object, where what is missing is `undefined` and not a ghost.
+-   **`reactive(DXObject({}))`** works as well, but what is missing reads as a ghost wrapped by the other system, so `isGhost` needs that system's raw value (`isGhost(toRaw(state.user))` with the `toRaw` of Vue).
+
+The first form is also the way to use it with other libraries that are built on proxies, such as MobX and Valtio.
+
 ### TypeScript
 Pass the shape of your data to get typed access to paths that do not exist yet:
 
@@ -277,7 +286,7 @@ delete data.user;
     *   `new Date(form.when)` loses the milliseconds, because JavaScript converts the proxy to text. Use `new Date(+form.when)`.
 7.  **Frozen objects:** a property that is both read-only and non-configurable is returned as the raw value (a proxy cannot return anything else for it), so nested changes below it are not observed. For the same reason, a missing value that a frozen object holds (`Object.freeze({ user: form.user })`) is read as the ghost it was given, and `Object.defineProperty` with such a property keeps a proxy that it is given.
 8.  **Cloning:** `structuredClone` cannot clone proxies. Use `structuredClone(toRaw(form))`.
-9.  **Reserved names:** a *missing* key named `then`, `toJSON`, `__ngContext__`, `$$typeof`, `asymmetricMatch` or `nodeType` reads as `undefined` (not a ghost, and `onUndefined` is not consulted), because Promises, `JSON.stringify` and several frameworks probe those names. They cannot be auto-vivified (`form.a.nodeType.label = 'x'` throws); assign the object first (`form.a.nodeType = {}`). Existing keys with those names behave normally.
+9.  **Reserved names:** a *missing* key reads as `undefined` (not a ghost, and `onUndefined` is not consulted) when its name starts with `__`, `$$` or `@@`, or is `then`, `toJSON`, `asymmetricMatch` or `nodeType`. Promises, `JSON.stringify`, frameworks and test runners read those names to find out what a value is, and a ghost would tell them "yes". They cannot be auto-vivified (`form.a.__meta.label = 'x'` throws); assign the object first (`form.a.__meta = {}`). Existing keys with those names behave normally.
 10. **`isProxy`:** reading `isProxy` on any DXObject proxy or ghost returns `true` (a frozen object that has a property with that name gives its own). It is kept for compatibility; prefer `isGhost` / `toRaw`.
 11. **Not reported:** changes to symbol keys, `Object.defineProperty` and anything done directly on the raw data.
 12. **Array holes:** an index without an element is a missing key, so it reads as a ghost and `JSON.stringify(form)` writes `{}` for it. `JSON.stringify(toRaw(form))` writes `null`, as usual.

@@ -159,12 +159,15 @@ const MAX_ARRAY_INDEX = 4294967294; // 2^32 - 2
 // its keys are visited, because going through every index would take many seconds.
 const MAX_DENSE_LENGTH = 1e7;
 
-// Properties that libraries and the runtime probe on arbitrary values (thenable
-// detection, JSON serialisation, React / Jest / Angular internals). A missing
-// one must read as `undefined`, never as a truthy ghost.
-const PROBE_KEYS = new Set([
-    'then', 'toJSON', '__ngContext__', '$$typeof', 'asymmetricMatch', 'nodeType',
-]);
+// Libraries and the runtime find out what a value is by reading a property that only
+// their own objects have. A missing one must read as `undefined`: a ghost is truthy, so
+// it would mean "yes, I am one of yours". By convention those names start with `__`
+// (Vue, Angular, bundlers), `$$` (React) or `@@` (Immutable); these are the ones that don't.
+const PROBE_KEYS = new Set(['then', 'toJSON', 'asymmetricMatch', 'nodeType']);
+const PROBE_PREFIX = /^(?:__|\$\$|@@)/;
+
+/** Tells whether `key` (a string) is a name that others read to identify a value. */
+const isProbeKey = (key) => PROBE_KEYS.has(key) || PROBE_PREFIX.test(key);
 
 const DEFAULT_ARRAY_MUTATORS = ['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse'];
 const MAP_MUTATORS = ['set', 'delete', 'clear'];
@@ -631,7 +634,7 @@ const readGhostKey = (prop) => {
     // "not a thenable", "no toJSON", "nothing to reach".
     if (
         typeof prop === 'symbol' ||
-        PROBE_KEYS.has(prop) ||
+        isProbeKey(prop) ||
         isDangerousKey(prop)
     ) return undefined;
 
@@ -1330,6 +1333,8 @@ export function DXObject(target = {}, options) {
         let children = null;
         // key → ghost: ghosts of missing properties (stable across reads).
         let ghosts = null;
+        // The last key defined in `obj` through the proxy (see `set`).
+        let defined;
 
         /** Drops the cached ghost of `key`, and its proxy unless it is the one of `raw`. */
         const forget = (key, raw) => {
@@ -1468,8 +1473,12 @@ export function DXObject(target = {}, options) {
                     return isFixed(t, prop) ? val : childProxy(prop, raw);
                 }
 
-                // Missing property from here on.
-                if (PROBE_KEYS.has(prop)) return undefined;
+                // Missing property from here on. If the wrapped object is itself a proxy, it
+                // may still answer for names that it doesn't list: how Vue finds the raw
+                // object behind a reactive one, for instance.
+                if (val !== undefined) return val;
+
+                if (isProbeKey(prop)) return undefined;
 
                 if (onUndefined) {
                     const path = resolvePath(node);
@@ -1510,12 +1519,14 @@ export function DXObject(target = {}, options) {
                 // Reflect.set with `receiver` correctly handles inherited
                 // setters defined via Object.defineProperty. Setters of native objects
                 // and class instances run on the raw target, like their getters.
+                defined = undefined;
                 const success = Reflect.set(t, prop, raw, !plain && receiver === proxy ? t : receiver);
                 if (success) noteStored(raw);
 
                 // A write that lands on another object (e.g. `Object.create(proxy)`)
-                // is not a mutation of this tree.
-                if (success && !unchanged && receiver === proxy) {
+                // is not a mutation of this tree. One made through a proxy that wraps
+                // this one (e.g. `reactive(proxy)`) is: it comes back here to define the key.
+                if (success && !unchanged && (receiver === proxy || defined === prop)) {
                     notify(node, prop, raw, proxy);
                 }
 
@@ -1559,9 +1570,12 @@ export function DXObject(target = {}, options) {
                         descriptor = Object.assign({}, descriptor, { value: raw });
                     }
                 }
-                const defined = Reflect.defineProperty(t, prop, descriptor);
-                if (defined) noteStored(descriptor.value);
-                return defined;
+                const success = Reflect.defineProperty(t, prop, descriptor);
+                if (success) {
+                    noteStored(descriptor.value);
+                    defined = prop;
+                }
+                return success;
             },
 
             setPrototypeOf() {
